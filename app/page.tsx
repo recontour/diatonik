@@ -5,6 +5,10 @@ import { parseFile } from "music-metadata";
 import VisualizerExperience, {
   type TrackItem,
 } from "./components/VisualizerExperience";
+import {
+  SPOTIFY_TRACK_URLS,
+  normalizeSpotifyUrl,
+} from "./data/spotifyTracks";
 
 const AUDIO_EXTENSIONS = new Set([".mp3", ".wav", ".ogg", ".m4a", ".flac"]);
 
@@ -52,6 +56,7 @@ async function getAudioTracks(): Promise<TrackItem[]> {
           coverUrl: hasArtwork
             ? `/api/artwork?file=${encodeURIComponent(entry.name)}`
             : undefined,
+          spotifyUrl: normalizeSpotifyUrl(SPOTIFY_TRACK_URLS[entry.name]),
           color: "#d4d4d8",
         };
       })

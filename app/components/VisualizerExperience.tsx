@@ -3,13 +3,28 @@
 import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Visualizer from "./Visualizer";
+import { getSpotifyEmbedUrl } from "../data/spotifyTracks";
 
 export interface TrackItem {
   title: string;
   subtitle: string;
   src: string;
   coverUrl?: string;
+  spotifyUrl?: string;
   color: string;
+}
+
+function SpotifyIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M12 1.5C6.201 1.5 1.5 6.201 1.5 12S6.201 22.5 12 22.5 22.5 17.799 22.5 12 17.799 1.5 12 1.5zm4.815 15.146a.654.654 0 01-.9.217c-2.465-1.506-5.568-1.847-9.222-1.012a.654.654 0 11-.291-1.275c3.999-.914 7.43-.52 10.196 1.17.31.19.407.594.217.9zm1.285-2.86a.818.818 0 01-1.124.27c-2.822-1.734-7.125-2.237-10.464-1.223a.819.819 0 01-.475-1.567c3.814-1.158 8.555-.597 11.793 1.394.384.236.506.74.27 1.126zm.11-2.978c-3.384-2.01-8.967-2.195-12.198-1.214a.982.982 0 11-.571-1.88c3.709-1.126 9.874-.908 13.77 1.404a.982.982 0 01-1.001 1.69z" />
+    </svg>
+  );
 }
 
 interface VisualizerExperienceProps {
@@ -36,6 +51,7 @@ export default function VisualizerExperience({
   const [isDay, setIsDay] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
+  const [showSpotifyEmbed, setShowSpotifyEmbed] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
@@ -152,6 +168,17 @@ export default function VisualizerExperience({
     duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const hasMultipleTracks = tracks.length > 1;
   const sphereColor = isDay ? "#111113" : currentTrack.color;
+  const spotifyEmbedUrl = getSpotifyEmbedUrl(currentTrack.spotifyUrl, isDay);
+
+  const toggleSpotifyEmbed = () => {
+    setShowSpotifyEmbed((prev) => {
+      const next = !prev;
+      if (next && audioElRef.current && !audioElRef.current.paused) {
+        audioElRef.current.pause();
+      }
+      return next;
+    });
+  };
 
   return (
     <div
@@ -348,19 +375,66 @@ export default function VisualizerExperience({
               >
                 {currentTrack.subtitle}
               </p>
-              {tracks.length > 0 && (
-                <p
-                  className={`mt-1.5 inline-flex items-center rounded-full px-2 py-0.5 font-mono text-[10px] tracking-wider uppercase ${
-                    isDay
-                      ? "bg-black/[0.05] text-zinc-700"
-                      : "bg-white/[0.06] text-zinc-300/80"
-                  }`}
-                >
-                  Track {trackIndex + 1} / {tracks.length}
-                </p>
+              {(tracks.length > 0 || currentTrack.src) && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  {tracks.length > 0 && (
+                    <p
+                      className={`inline-flex items-center rounded-full px-2 py-0.5 font-mono text-[10px] tracking-wider uppercase ${
+                        isDay
+                          ? "bg-black/[0.05] text-zinc-700"
+                          : "bg-white/[0.06] text-zinc-300/80"
+                      }`}
+                    >
+                      Track {trackIndex + 1} / {tracks.length}
+                    </p>
+                  )}
+
+                  {currentTrack.spotifyUrl ? (
+                    <a
+                      href={currentTrack.spotifyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={`Listen to ${currentTrack.title} on Spotify`}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-medium tracking-wide transition-all hover:scale-[1.02] active:scale-[0.98] ${
+                        isDay
+                          ? "border-[#1DB954]/35 bg-[#1DB954]/12 text-zinc-900 hover:bg-[#1DB954]/20"
+                          : "border-[#1DB954]/30 bg-[#1DB954]/15 text-white hover:bg-[#1DB954]/25"
+                      }`}
+                    >
+                      <SpotifyIcon className="h-3 w-3 text-[#1DB954]" />
+                      <span>Listen on Spotify</span>
+                    </a>
+                  ) : (
+                    <span
+                      title="Add this track's Spotify URL in app/data/spotifyTracks.ts"
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-medium tracking-wide ${
+                        isDay
+                          ? "border-[#1DB954]/25 bg-[#1DB954]/[0.08] text-zinc-700"
+                          : "border-[#1DB954]/25 bg-[#1DB954]/10 text-zinc-200/85"
+                      }`}
+                    >
+                      <SpotifyIcon className="h-3 w-3 text-[#1DB954]" />
+                      <span>Spotify</span>
+                    </span>
+                  )}
+                </div>
               )}
             </div>
           </div>
+
+          {showSpotifyEmbed && spotifyEmbedUrl && (
+            <div className="relative mt-3 overflow-hidden rounded-xl border border-[#1DB954]/25">
+              <iframe
+                title={`${currentTrack.title} on Spotify`}
+                src={spotifyEmbedUrl}
+                width="100%"
+                height="80"
+                allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+                loading="lazy"
+                className="block border-0"
+              />
+            </div>
+          )}
 
           {/* Middle row: Glass seek bar + timestamps */}
           <div className="relative mt-4">
@@ -515,8 +589,35 @@ export default function VisualizerExperience({
               </button>
             </div>
 
-            {/* Right spacer to keep transport controls centered */}
-            <div className="h-10 w-10" aria-hidden="true" />
+            {/* Right slot: Spotify Embed toggle (when linked) or spacer to keep transport centered */}
+            {spotifyEmbedUrl ? (
+              <button
+                type="button"
+                onClick={toggleSpotifyEmbed}
+                aria-label={
+                  showSpotifyEmbed
+                    ? "Hide Spotify player embed"
+                    : "Show Spotify player embed"
+                }
+                aria-expanded={showSpotifyEmbed}
+                title={
+                  showSpotifyEmbed
+                    ? "Hide Spotify embed"
+                    : "Open Spotify embed"
+                }
+                className={`flex h-10 w-10 items-center justify-center rounded-full transition-all ${
+                  showSpotifyEmbed
+                    ? "bg-[#1DB954]/20 text-[#1DB954] ring-1 ring-[#1DB954]/40"
+                    : isDay
+                      ? "text-[#1DB954] hover:bg-[#1DB954]/12"
+                      : "text-[#1DB954] hover:bg-[#1DB954]/15"
+                }`}
+              >
+                <SpotifyIcon className="h-5 w-5" />
+              </button>
+            ) : (
+              <div className="h-10 w-10" aria-hidden="true" />
+            )}
           </div>
         </div>
       </div>
