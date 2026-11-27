@@ -1,0 +1,525 @@
+"use client";
+
+import Image from "next/image";
+import { useCallback, useEffect, useRef, useState } from "react";
+import Visualizer from "./Visualizer";
+
+export interface TrackItem {
+  title: string;
+  subtitle: string;
+  src: string;
+  coverUrl?: string;
+  color: string;
+}
+
+interface VisualizerExperienceProps {
+  tracks: TrackItem[];
+}
+
+function formatTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
+export default function VisualizerExperience({
+  tracks,
+}: VisualizerExperienceProps) {
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const shouldAutoPlayRef = useRef(false);
+
+  const [trackIndex, setTrackIndex] = useState(0);
+  const [isDay, setIsDay] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+
+  const currentTrack = tracks[trackIndex] ?? {
+    title: "No Tracks Found",
+    subtitle: "Add MP3 files to public/audio",
+    src: "",
+    color: "#d4d4d8",
+  };
+
+  const ensureAudioGraph = useCallback(async () => {
+    const audioEl = audioElRef.current;
+    if (!audioEl) return;
+
+    if (!audioCtxRef.current) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      const ctx = new AudioCtx();
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0.85;
+
+      const source = ctx.createMediaElementSource(audioEl);
+      source.connect(analyser);
+      analyser.connect(ctx.destination);
+
+      audioCtxRef.current = ctx;
+      analyserRef.current = analyser;
+      sourceNodeRef.current = source;
+    }
+
+    if (audioCtxRef.current.state === "suspended") {
+      await audioCtxRef.current.resume();
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      sourceNodeRef.current?.disconnect();
+      analyserRef.current?.disconnect();
+      void audioCtxRef.current?.close();
+    };
+  }, []);
+
+  // Load new track when trackIndex changes and resume playback if transitioning while playing
+  useEffect(() => {
+    const audioEl = audioElRef.current;
+    if (!audioEl || !currentTrack.src) return;
+
+    audioEl.load();
+
+    if (shouldAutoPlayRef.current) {
+      shouldAutoPlayRef.current = false;
+      void ensureAudioGraph().then(() => audioEl.play().catch(() => {}));
+    }
+  }, [trackIndex, currentTrack.src, ensureAudioGraph]);
+
+  const togglePlay = async () => {
+    const audioEl = audioElRef.current;
+    if (!audioEl || !currentTrack.src) return;
+
+    await ensureAudioGraph();
+
+    if (audioEl.paused) {
+      await audioEl.play();
+    } else {
+      audioEl.pause();
+    }
+  };
+
+  const selectTrack = async (nextIdx: number, autoPlayIfActive = true) => {
+    if (tracks.length === 0) return;
+    const wrapped = (nextIdx + tracks.length) % tracks.length;
+    const audioEl = audioElRef.current;
+    const wasPlaying = autoPlayIfActive && audioEl ? !audioEl.paused : false;
+
+    if (wasPlaying) {
+      await ensureAudioGraph();
+      shouldAutoPlayRef.current = true;
+    } else {
+      shouldAutoPlayRef.current = false;
+    }
+
+    setCurrentTime(0);
+    setDuration(0);
+    setTrackIndex(wrapped);
+  };
+
+  const handleNext = (autoPlay = true) => {
+    void selectTrack(trackIndex + 1, autoPlay);
+  };
+
+  const handlePrevious = () => {
+    void selectTrack(trackIndex - 1, true);
+  };
+
+  const toggleMute = () => {
+    const audioEl = audioElRef.current;
+    if (!audioEl) return;
+    audioEl.muted = !audioEl.muted;
+    setIsMuted(audioEl.muted);
+  };
+
+  const handleSeek = (value: number) => {
+    const audioEl = audioElRef.current;
+    if (!audioEl || !Number.isFinite(value)) return;
+    audioEl.currentTime = value;
+    setCurrentTime(value);
+  };
+
+  const progress =
+    duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const hasMultipleTracks = tracks.length > 1;
+  const sphereColor = isDay ? "#111113" : currentTrack.color;
+
+  return (
+    <div
+      className={`relative h-full w-full transition-colors duration-300 ${
+        isDay ? "bg-white" : "bg-black"
+      }`}
+    >
+      {/* Top-right Day / Night toggle button */}
+      <div className="pointer-events-none absolute top-0 right-0 z-20 p-4 pt-[max(1rem,env(safe-area-inset-top))] md:p-5">
+        <button
+          type="button"
+          onClick={() => setIsDay((prev) => !prev)}
+          aria-label={isDay ? "Switch to Night mode" : "Switch to Day mode"}
+          title={isDay ? "Night mode" : "Day mode"}
+          className={`pointer-events-auto flex h-10 w-10 items-center justify-center rounded-full border backdrop-blur-xl transition-all duration-300 hover:scale-105 active:scale-95 ${
+            isDay
+              ? "border-black/15 bg-white/75 text-zinc-900 shadow-[0_8px_24px_rgba(0,0,0,0.10)] hover:bg-white"
+              : "border-white/20 bg-white/[0.08] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_8px_24px_rgba(0,0,0,0.5)] hover:bg-white/[0.14]"
+          }`}
+        >
+          {isDay ? (
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              className="h-4.5 w-4.5"
+              aria-hidden="true"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M21 12.79A9 9 0 1111.21 3a7 7 0 009.79 9.79z"
+              />
+            </svg>
+          ) : (
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              className="h-4.5 w-4.5"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="4" />
+              <path
+                strokeLinecap="round"
+                d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"
+              />
+            </svg>
+          )}
+        </button>
+      </div>
+
+      {/* Sphere centered vertically between the top edge and the top of the larger player card */}
+      <Visualizer
+        analyserRef={analyserRef}
+        isPlaying={isPlaying}
+        color={sphereColor}
+        isDay={isDay}
+        yOffset={2.2}
+      />
+
+      {currentTrack.src && (
+        <audio
+          ref={audioElRef}
+          src={currentTrack.src}
+          preload="auto"
+          onPlay={() => setIsPlaying(true)}
+          onPause={() => setIsPlaying(false)}
+          onEnded={() => {
+            if (tracks.length > 1) {
+              shouldAutoPlayRef.current = true;
+              setCurrentTime(0);
+              setDuration(0);
+              setTrackIndex((prev) => (prev + 1) % tracks.length);
+            } else {
+              setIsPlaying(false);
+            }
+          }}
+          onTimeUpdate={(e) => {
+            const el = e.currentTarget;
+            setCurrentTime(el.currentTime);
+            if (Number.isFinite(el.duration) && el.duration > 0) {
+              setDuration((prev) => (prev !== el.duration ? el.duration : prev));
+            }
+          }}
+          onCanPlay={(e) => {
+            if (
+              Number.isFinite(e.currentTarget.duration) &&
+              e.currentTarget.duration > 0
+            ) {
+              setDuration(e.currentTarget.duration);
+            }
+          }}
+          onLoadedMetadata={(e) => {
+            if (
+              Number.isFinite(e.currentTarget.duration) &&
+              e.currentTarget.duration > 0
+            ) {
+              setDuration(e.currentTarget.duration);
+            }
+          }}
+          onDurationChange={(e) => {
+            if (
+              Number.isFinite(e.currentTarget.duration) &&
+              e.currentTarget.duration > 0
+            ) {
+              setDuration(e.currentTarget.duration);
+            }
+          }}
+        />
+      )}
+
+      {/* High-end borderless frosted glass player card anchored at the bottom */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex justify-center px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] md:px-6 md:pb-6">
+        <div
+          className={`pointer-events-auto relative w-full max-w-[440px] overflow-hidden rounded-[28px] p-5 backdrop-blur-2xl backdrop-saturate-150 transition-colors duration-300 ${
+            isDay
+              ? "bg-gradient-to-b from-white/85 via-white/65 to-zinc-100/75 shadow-[0_24px_60px_rgba(0,0,0,0.12)]"
+              : "bg-gradient-to-b from-white/[0.11] via-white/[0.04] to-black/35 shadow-[0_24px_64px_rgba(0,0,0,0.85)]"
+          }`}
+        >
+          {/* Subtle diagonal glass sheen */}
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-0 ${
+              isDay
+                ? "bg-[radial-gradient(120%_75%_at_12%_0%,rgba(255,255,255,0.75)_0%,rgba(255,255,255,0.15)_45%,transparent_75%)]"
+                : "bg-[radial-gradient(120%_75%_at_12%_0%,rgba(255,255,255,0.14)_0%,rgba(255,255,255,0.03)_42%,transparent_72%)]"
+            }`}
+          />
+
+          {/* Top row: Minimal-radius artwork slot + track metadata */}
+          <div className="relative flex items-center gap-4">
+            <div
+              aria-label={`${currentTrack.title} artwork`}
+              className={`relative flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-[4px] ${
+                isDay
+                  ? "bg-gradient-to-br from-black/[0.06] via-white/60 to-black/[0.08] shadow-[0_8px_20px_rgba(0,0,0,0.08)]"
+                  : "bg-gradient-to-br from-white/[0.14] via-white/[0.05] to-black/25 shadow-[0_10px_24px_rgba(0,0,0,0.4)]"
+              }`}
+            >
+              {currentTrack.coverUrl ? (
+                <Image
+                  key={currentTrack.coverUrl}
+                  src={currentTrack.coverUrl}
+                  alt={`${currentTrack.title} cover art`}
+                  fill
+                  unoptimized
+                  sizes="80px"
+                  className={`object-cover transition-transform duration-700 ease-out ${
+                    isPlaying ? "scale-105" : "scale-100"
+                  }`}
+                />
+              ) : (
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  className={`h-8 w-8 ${
+                    isDay
+                      ? "text-zinc-800"
+                      : "text-white/80 drop-shadow-[0_2px_8px_rgba(255,255,255,0.25)]"
+                  }`}
+                  aria-hidden="true"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M9 18V6.75l9-2.25V15.75"
+                  />
+                  <circle cx="6.75" cy="18" r="2.25" />
+                  <circle cx="15.75" cy="15.75" r="2.25" />
+                </svg>
+              )}
+            </div>
+
+            <div className="min-w-0 flex-1">
+              <p
+                className={`truncate text-lg font-semibold tracking-tight ${
+                  isDay
+                    ? "text-zinc-950"
+                    : "text-white drop-shadow-[0_1px_8px_rgba(0,0,0,0.45)]"
+                }`}
+              >
+                {currentTrack.title}
+              </p>
+              <p
+                className={`mt-0.5 truncate text-sm ${
+                  isDay ? "text-zinc-600" : "text-zinc-300/80"
+                }`}
+              >
+                {currentTrack.subtitle}
+              </p>
+              {tracks.length > 0 && (
+                <p
+                  className={`mt-1.5 inline-flex items-center rounded-full px-2 py-0.5 font-mono text-[10px] tracking-wider uppercase ${
+                    isDay
+                      ? "bg-black/[0.05] text-zinc-700"
+                      : "bg-white/[0.06] text-zinc-300/80"
+                  }`}
+                >
+                  Track {trackIndex + 1} / {tracks.length}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Middle row: Glass seek bar + timestamps */}
+          <div className="relative mt-4">
+            <input
+              type="range"
+              min={0}
+              max={duration || 0}
+              step={0.1}
+              value={currentTime}
+              onChange={(e) => handleSeek(Number(e.target.value))}
+              aria-label="Seek audio position"
+              style={{
+                background: isDay
+                  ? `linear-gradient(to right, rgba(17,17,19,0.9) ${progress}%, rgba(0,0,0,0.12) ${progress}%)`
+                  : `linear-gradient(to right, rgba(255,255,255,0.92) ${progress}%, rgba(255,255,255,0.14) ${progress}%)`,
+              }}
+              className={`h-1.5 w-full cursor-pointer appearance-none rounded-full ${
+                isDay
+                  ? "day-range accent-zinc-900"
+                  : "accent-white"
+              }`}
+            />
+            <div
+              className={`mt-1.5 flex items-center justify-between font-mono text-xs tabular-nums ${
+                isDay ? "text-zinc-600" : "text-zinc-300/75"
+              }`}
+            >
+              <span>{formatTime(currentTime)}</span>
+              <span>{formatTime(duration)}</span>
+            </div>
+          </div>
+
+          {/* Bottom row: Previous / Play-Pause / Next + Mute */}
+          <div className="relative mt-3 flex items-center justify-between">
+            <button
+              type="button"
+              onClick={toggleMute}
+              aria-label={isMuted ? "Unmute audio" : "Mute audio"}
+              className={`flex h-10 w-10 items-center justify-center rounded-full transition-all ${
+                isDay
+                  ? "text-zinc-600 hover:bg-black/[0.06] hover:text-zinc-950"
+                  : "text-zinc-300/80 hover:bg-white/[0.1] hover:text-white"
+              }`}
+            >
+              {isMuted ? (
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  className="h-5 w-5"
+                  aria-hidden="true"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M11 5L6 9H2v6h4l5 4V5zM22 9l-6 6M16 9l6 6"
+                  />
+                </svg>
+              ) : (
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  className="h-5 w-5"
+                  aria-hidden="true"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07"
+                  />
+                </svg>
+              )}
+            </button>
+
+            <div className="flex items-center gap-4">
+              <button
+                type="button"
+                onClick={handlePrevious}
+                disabled={!hasMultipleTracks}
+                aria-label="Previous track"
+                className={`flex h-11 w-11 items-center justify-center rounded-full transition-all disabled:cursor-not-allowed disabled:opacity-35 ${
+                  isDay
+                    ? "text-zinc-900 hover:bg-black/[0.06]"
+                    : "text-white/85 hover:bg-white/[0.12] hover:text-white"
+                }`}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  className="h-6 w-6"
+                  aria-hidden="true"
+                >
+                  <path d="M6 6h2v12H6V6zm3.5 6l8.5 6V6l-8.5 6z" />
+                </svg>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void togglePlay()}
+                disabled={!currentTrack.src}
+                aria-label={isPlaying ? "Pause" : "Play"}
+                className={`flex h-14 w-14 items-center justify-center rounded-full transition-transform hover:scale-105 active:scale-95 disabled:opacity-40 ${
+                  isDay
+                    ? "bg-gradient-to-b from-zinc-900 to-black text-white shadow-[0_10px_24px_rgba(0,0,0,0.22)]"
+                    : "bg-gradient-to-b from-white to-zinc-200 text-zinc-950 shadow-[0_0_24px_rgba(255,255,255,0.25)]"
+                }`}
+              >
+                {isPlaying ? (
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    className="h-6 w-6"
+                    aria-hidden="true"
+                  >
+                    <rect x="6" y="5" width="4" height="14" rx="1" />
+                    <rect x="14" y="5" width="4" height="14" rx="1" />
+                  </svg>
+                ) : (
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    className="ml-0.5 h-6 w-6"
+                    aria-hidden="true"
+                  >
+                    <path d="M8 5.14v13.72a1 1 0 001.52.85l11-6.86a1 1 0 000-1.7l-11-6.86A1 1 0 008 5.14z" />
+                  </svg>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleNext(true)}
+                disabled={!hasMultipleTracks}
+                aria-label="Next track"
+                className={`flex h-11 w-11 items-center justify-center rounded-full transition-all disabled:cursor-not-allowed disabled:opacity-35 ${
+                  isDay
+                    ? "text-zinc-900 hover:bg-black/[0.06]"
+                    : "text-white/85 hover:bg-white/[0.12] hover:text-white"
+                }`}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  className="h-6 w-6"
+                  aria-hidden="true"
+                >
+                  <path d="M16 6h2v12h-2V6zM6 18l8.5-6L6 6v12z" />
+                </svg>
+              </button>
+            </div>
+
+            {/* Right spacer to keep transport controls centered */}
+            <div className="h-10 w-10" aria-hidden="true" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
