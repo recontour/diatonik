@@ -3,7 +3,10 @@
 import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Visualizer from "./Visualizer";
-import { getSpotifyEmbedUrl } from "../data/spotifyTracks";
+import {
+  SPOTIFY_ARTIST_URL,
+  getSpotifyEmbedUrl,
+} from "../data/spotifyTracks";
 
 export interface TrackItem {
   title: string;
@@ -186,8 +189,38 @@ export default function VisualizerExperience({
         isDay ? "bg-white" : "bg-black"
       }`}
     >
-      {/* Top-right Day / Night toggle button */}
-      <div className="pointer-events-none absolute top-0 right-0 z-20 p-4 pt-[max(1rem,env(safe-area-inset-top))] md:p-5">
+      {/* Top-right Spotify Artist link + Day / Night toggle */}
+      <div className="pointer-events-none absolute top-0 right-0 z-20 flex items-center gap-2.5 p-4 pt-[max(1rem,env(safe-area-inset-top))] md:p-5">
+        <a
+          href={SPOTIFY_ARTIST_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Open artist on Spotify"
+          title="Open artist on Spotify"
+          className={`pointer-events-auto inline-flex h-10 items-center gap-2 rounded-full border px-3.5 text-xs font-semibold tracking-wide backdrop-blur-xl transition-all duration-300 hover:scale-105 active:scale-95 ${
+            isDay
+              ? "border-[#1DB954]/40 bg-white/80 text-zinc-900 shadow-[0_8px_24px_rgba(29,185,84,0.14)] hover:border-[#1DB954]/70 hover:bg-[#1DB954]/10"
+              : "border-[#1DB954]/40 bg-[#1DB954]/14 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.2),0_8px_24px_rgba(29,185,84,0.24)] hover:border-[#1DB954]/70 hover:bg-[#1DB954]/24"
+          }`}
+        >
+          <SpotifyIcon className="h-4.5 w-4.5 shrink-0 text-[#1DB954]" />
+          <span>Spotify</span>
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            className="h-3.5 w-3.5 opacity-70"
+            aria-hidden="true"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M7 17L17 7M9 7h8v8"
+            />
+          </svg>
+        </a>
+
         <button
           type="button"
           onClick={() => setIsDay((prev) => !prev)}

@@ -1,3 +1,6 @@
+export const SPOTIFY_ARTIST_URL =
+  "https://open.spotify.com/artist/2aHrW7i71dAxtWTYkkqjJL";
+
 /**
  * Map audio filenames in `public/audio/` to their Spotify track URLs.
  * Paste full `https://open.spotify.com/track/...` links (or `spotify:track:...` URIs) here.
@@ -9,8 +12,15 @@ export const SPOTIFY_TRACK_URLS: Record<string, string> = {
   "Tokyo Drift.mp3": "",
 };
 
-const SPOTIFY_URI_RE = /^spotify:(track|album|playlist|episode):([a-zA-Z0-9]+)$/;
-const SPOTIFY_URL_TYPES = new Set(["track", "album", "playlist", "episode"]);
+const SPOTIFY_URI_RE =
+  /^spotify:(track|album|playlist|episode|artist):([a-zA-Z0-9]+)$/;
+const SPOTIFY_URL_TYPES = new Set([
+  "track",
+  "album",
+  "playlist",
+  "episode",
+  "artist",
+]);
 
 function parseSpotifyResource(
   rawUrl?: string
