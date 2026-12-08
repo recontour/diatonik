@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, type MutableRefObject } from "react";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import * as THREE from "three";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
@@ -135,6 +135,7 @@ const fragmentShader = `
   uniform float u_thermal;
   uniform float u_beatGlow;
   uniform float u_isDay;
+  uniform float u_intensity;
   uniform float u_opacity;
 
   varying float v_displacement;
@@ -186,7 +187,9 @@ const fragmentShader = `
     rimBoost = mix(rimBoost, oilPalette, u_iridescence);
     rimBoost = mix(rimBoost, emberMid, u_thermal);
     vec3 dayToned = mix(color * 1.12, rimBoost * 1.18, clamp(v_fresnel * 0.65 + beatEnergy * 0.25, 0.0, 1.0));
-    color = mix(color, clamp(dayToned, 0.0, 1.0), u_isDay);
+    vec3 nightScaled = color * u_intensity;
+    vec3 dayScaled = mix(vec3(0.12), clamp(dayToned, 0.0, 1.0), u_intensity);
+    color = mix(nightScaled, dayScaled, u_isDay);
 
     gl_FragColor = vec4(color, u_opacity);
   }
@@ -209,6 +212,7 @@ const haloFragmentShader = `
   uniform float u_iridescence;
   uniform float u_thermal;
   uniform float u_isDay;
+  uniform float u_intensity;
 
   varying vec2 v_uv;
 
@@ -250,7 +254,7 @@ const haloFragmentShader = `
     // Vivid colored aura in Day mode; subtle ambient backing in Night mode
     float dayStrength = 0.52 + energy * 0.28;
     float nightStrength = 0.08 + energy * 0.08;
-    float alpha = falloff * mix(nightStrength, dayStrength, u_isDay);
+    float alpha = falloff * mix(nightStrength, dayStrength, u_isDay) * u_intensity;
 
     gl_FragColor = vec4(haloColor, alpha);
   }
@@ -282,6 +286,15 @@ export default function Visualizer({
   const isDayRef = useRef(isDay);
   const yOffsetRef = useRef(yOffset);
   const isPlayingRef = useRef(isPlaying);
+  const intensityRef = useRef(0.5);
+  const [intensity, setIntensity] = useState(0.5);
+  const [showIndicator, setShowIndicator] = useState(false);
+  const dragRef = useRef<{
+    pointerId: number;
+    startY: number;
+    startIntensity: number;
+  } | null>(null);
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const themeMaterialsRef = useRef<{
     fillMaterial: THREE.ShaderMaterial;
     bloomPass: UnrealBloomPass;
@@ -307,7 +320,7 @@ export default function Visualizer({
       ? THREE.NormalBlending
       : THREE.AdditiveBlending;
     refs.fillMaterial.uniforms.u_opacity.value = isDay ? 0.22 : 0.12;
-    refs.bloomPass.strength = isDay ? 0.0 : 0.5;
+    refs.bloomPass.strength = isDay ? 0.0 : 0.5 * intensityRef.current;
   }, [isDay]);
 
   useEffect(() => {
@@ -346,7 +359,7 @@ export default function Visualizer({
     const renderScene = new RenderPass(scene, camera);
     const bloomPass = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      isDayRef.current ? 0.0 : 0.5,
+      isDayRef.current ? 0.0 : 0.5 * intensityRef.current,
       0.4,
       0.1
     );
@@ -376,6 +389,7 @@ export default function Visualizer({
       u_thermal: { value: modeRef.current === "thermal" ? 1.0 : 0.0 },
       u_beatGlow: { value: modeRef.current === "beat-neon" ? 1.0 : 0.0 },
       u_isDay: { value: isDayRef.current ? 1.0 : 0.0 },
+      u_intensity: { value: intensityRef.current },
       u_opacity: { value: 1.0 },
     };
 
@@ -478,7 +492,16 @@ export default function Visualizer({
       const targetThermal = activeMode === "thermal" ? 1.0 : 0.0;
       const targetBeatGlow = activeMode === "beat-neon" ? 1.0 : 0.0;
       const targetIsDay = isDayRef.current ? 1.0 : 0.0;
+      const targetIntensity = intensityRef.current;
       const elapsed = clock.getElapsedTime();
+
+      if (!isDayRef.current) {
+        bloomPass.strength = THREE.MathUtils.lerp(
+          bloomPass.strength,
+          0.5 * targetIntensity,
+          0.12
+        );
+      }
 
       [fillMaterial, wireMaterial, haloMaterial].forEach((mat) => {
         mat.uniforms.u_primary.value.lerp(
@@ -512,6 +535,11 @@ export default function Visualizer({
           mat.uniforms.u_isDay.value,
           targetIsDay,
           0.12
+        );
+        mat.uniforms.u_intensity.value = THREE.MathUtils.lerp(
+          mat.uniforms.u_intensity.value,
+          targetIntensity,
+          0.16
         );
 
         mat.uniforms.u_time.value = elapsed;
@@ -576,11 +604,95 @@ export default function Visualizer({
     };
   }, [analyserRef]);
 
+  useEffect(() => {
+    return () => {
+      if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+    };
+  }, []);
+
+  const scheduleHideIndicator = () => {
+    if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+    hideTimerRef.current = setTimeout(() => {
+      setShowIndicator(false);
+    }, 1100);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startIntensity: intensityRef.current,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+
+    // Swipe down (+deltaY) increases intensity; swipe up (-deltaY) decreases intensity
+    const deltaY = e.clientY - drag.startY;
+    if (Math.abs(deltaY) < 3) return;
+
+    const next = Math.max(0, Math.min(1, drag.startIntensity + deltaY / 220));
+    intensityRef.current = next;
+    setIntensity(next);
+    setShowIndicator(true);
+  };
+
+  const handlePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    scheduleHideIndicator();
+  };
+
+  const intensityPercent = Math.round(intensity * 100);
+
   return (
     <div
-      ref={containerRef}
-      aria-label="3D WebGL Sound Visualizer"
-      className="h-full w-full"
-    />
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerEnd}
+      onPointerCancel={handlePointerEnd}
+      className="relative h-full w-full touch-none select-none"
+    >
+      <div
+        ref={containerRef}
+        aria-label="3D WebGL Sound Visualizer"
+        className="h-full w-full"
+      />
+
+      <div
+        aria-hidden={!showIndicator}
+        className={`pointer-events-none absolute top-4 left-4 z-20 flex items-center gap-2.5 rounded-full border px-3 py-1.5 text-[11px] font-medium tracking-wider uppercase backdrop-blur-xl transition-opacity duration-300 md:top-5 md:left-5 ${
+          showIndicator ? "opacity-100" : "opacity-0"
+        } ${
+          isDay
+            ? "border-black/15 bg-white/80 text-zinc-900 shadow-[0_8px_24px_rgba(0,0,0,0.08)]"
+            : "border-white/20 bg-black/55 text-white shadow-[0_8px_24px_rgba(0,0,0,0.45)]"
+        }`}
+      >
+        <span className="opacity-70">Intensity</span>
+        <div
+          className={`h-1.5 w-14 overflow-hidden rounded-full ${
+            isDay ? "bg-black/10" : "bg-white/15"
+          }`}
+        >
+          <div
+            className={`h-full rounded-full transition-all duration-75 ${
+              isDay ? "bg-zinc-900" : "bg-white"
+            }`}
+            style={{ width: `${intensityPercent}%` }}
+          />
+        </div>
+        <span className="w-8 text-right tabular-nums">{intensityPercent}%</span>
+      </div>
+    </div>
   );
 }
