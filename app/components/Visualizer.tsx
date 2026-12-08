@@ -18,10 +18,32 @@ function hexToRgb(hex: string) {
     : { r: 1, g: 1, b: 1 };
 }
 
+export type VisualizerMode =
+  | "beat-neon"
+  | "cover-art"
+  | "liquid-metal"
+  | "thermal";
+
+export interface VisualizerPalette {
+  primary: string;
+  secondary: string;
+  accent: string;
+}
+
+const DEFAULT_PALETTE: VisualizerPalette = {
+  primary: "#1e0b36",
+  secondary: "#00f0ff",
+  accent: "#ff1e7a",
+};
+
 const vertexShader = `
   uniform float u_time;
   uniform float u_treble;
   uniform float u_bass;
+
+  varying float v_displacement;
+  varying float v_fresnel;
+  varying vec3 v_pos;
 
   vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
   vec4 mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
@@ -89,18 +111,148 @@ const vertexShader = `
     float noise = 2.0 * pnoise(position + u_time * speed, vec3(10.0));
     float spikeHeight = (u_treble / 400.0) * (noise * 0.5);
     vec3 newPosition = position + normal * spikeHeight;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(newPosition, 1.0);
+
+    vec4 mvPosition = modelViewMatrix * vec4(newPosition, 1.0);
+    vec3 viewNormal = normalize(normalMatrix * normal);
+    vec3 viewDir = normalize(-mvPosition.xyz);
+
+    v_fresnel = pow(1.0 - clamp(abs(dot(viewNormal, viewDir)), 0.0, 1.0), 2.2);
+    v_displacement = clamp(noise * 0.5 + 0.5, 0.0, 1.0);
+    v_pos = position;
+
+    gl_Position = projectionMatrix * mvPosition;
   }
 `;
 
 const fragmentShader = `
-  uniform float u_red;
-  uniform float u_blue;
-  uniform float u_green;
+  uniform float u_time;
+  uniform float u_treble;
+  uniform float u_bass;
+  uniform vec3 u_primary;
+  uniform vec3 u_secondary;
+  uniform vec3 u_accent;
+  uniform float u_iridescence;
+  uniform float u_thermal;
+  uniform float u_beatGlow;
+  uniform float u_isDay;
   uniform float u_opacity;
 
+  varying float v_displacement;
+  varying float v_fresnel;
+  varying vec3 v_pos;
+
+  vec3 cosinePalette(float t, vec3 a, vec3 b, vec3 c, vec3 d) {
+    return a + b * cos(6.283185 * (c * t + d));
+  }
+
   void main() {
-    gl_FragColor = vec4(vec3(u_red, u_green, u_blue), u_opacity);
+    float bassEnergy = clamp(u_bass / 255.0, 0.0, 1.0);
+    float trebleEnergy = clamp(u_treble / 255.0, 0.0, 1.0);
+    float beatEnergy = clamp(bassEnergy * 0.65 + trebleEnergy * 0.65, 0.0, 1.0);
+
+    // Base dual-tone blend from core (primary) to displaced outer surface (secondary)
+    float surfaceMix = clamp(v_displacement * 0.65 + v_fresnel * 0.55, 0.0, 1.0);
+    vec3 baseColor = mix(u_primary, u_secondary, surfaceMix);
+
+    // Beat-reactive neon: ignite spike tips and Fresnel edges when beat/treble hits
+    float tipMask = smoothstep(0.45, 0.95, v_displacement) * 0.7 + v_fresnel * 0.5;
+    vec3 beatColor = mix(baseColor, u_accent, clamp(tipMask * (0.25 + beatEnergy * 1.15), 0.0, 1.0));
+    vec3 color = mix(baseColor, beatColor, u_beatGlow);
+
+    // Liquid metal / oil-slick iridescence across viewing angle & surface ripples
+    float oilPhase = v_fresnel * 1.35 + v_displacement * 0.5 + dot(v_pos, vec3(0.25)) + u_time * 0.18;
+    vec3 oilPalette = cosinePalette(
+      oilPhase,
+      vec3(0.22, 0.24, 0.28),
+      vec3(0.48, 0.45, 0.52),
+      vec3(1.0, 1.0, 1.0),
+      vec3(0.0, 0.33, 0.67)
+    );
+    vec3 liquidMetal = mix(vec3(0.08, 0.09, 0.12), oilPalette, clamp(0.35 + v_fresnel * 0.85 + trebleEnergy * 0.25, 0.0, 1.0));
+    color = mix(color, liquidMetal, u_iridescence);
+
+    // Thermal / molten ember heat-map driven by displacement and bass kicks
+    float heat = clamp(v_displacement * 0.72 + bassEnergy * 0.55 + v_fresnel * 0.25, 0.0, 1.0);
+    vec3 emberLow = vec3(0.14, 0.02, 0.04);
+    vec3 emberMid = vec3(0.95, 0.24, 0.02);
+    vec3 emberHot = vec3(1.0, 0.86, 0.38);
+    vec3 thermalColor = heat < 0.55
+      ? mix(emberLow, emberMid, heat / 0.55)
+      : mix(emberMid, emberHot, (heat - 0.55) / 0.45);
+    color = mix(color, thermalColor, u_thermal);
+
+    // Keep colors rich, saturated, and luminous against white background in Day mode
+    vec3 rimBoost = mix(u_secondary, u_accent, 0.55);
+    rimBoost = mix(rimBoost, oilPalette, u_iridescence);
+    rimBoost = mix(rimBoost, emberMid, u_thermal);
+    vec3 dayToned = mix(color * 1.12, rimBoost * 1.18, clamp(v_fresnel * 0.65 + beatEnergy * 0.25, 0.0, 1.0));
+    color = mix(color, clamp(dayToned, 0.0, 1.0), u_isDay);
+
+    gl_FragColor = vec4(color, u_opacity);
+  }
+`;
+
+const haloVertexShader = `
+  varying vec2 v_uv;
+  void main() {
+    v_uv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const haloFragmentShader = `
+  uniform float u_time;
+  uniform float u_treble;
+  uniform float u_bass;
+  uniform vec3 u_secondary;
+  uniform vec3 u_accent;
+  uniform float u_iridescence;
+  uniform float u_thermal;
+  uniform float u_isDay;
+
+  varying vec2 v_uv;
+
+  vec3 cosinePalette(float t, vec3 a, vec3 b, vec3 c, vec3 d) {
+    return a + b * cos(6.283185 * (c * t + d));
+  }
+
+  void main() {
+    vec2 centered = (v_uv - 0.5) * 2.0;
+    float dist = length(centered);
+    if (dist > 1.0) discard;
+
+    float bassEnergy = clamp(u_bass / 255.0, 0.0, 1.0);
+    float trebleEnergy = clamp(u_treble / 255.0, 0.0, 1.0);
+    float energy = clamp(bassEnergy * 0.65 + trebleEnergy * 0.45, 0.0, 1.0);
+
+    // Smooth Gaussian-like radial glow
+    float falloff = exp(-dist * dist * 4.4) * (1.0 - smoothstep(0.65, 1.0, dist));
+
+    float angle = atan(centered.y, centered.x);
+    float swirl = 0.5 + 0.5 * sin(angle * 2.0 + u_time * 0.8 + dist * 3.0);
+
+    vec3 haloColor = mix(u_secondary, u_accent, clamp(swirl * 0.55 + dist * 0.45 + energy * 0.3, 0.0, 1.0));
+
+    // Iridescent oil-slick halo for liquid-metal mode
+    vec3 oilHalo = cosinePalette(
+      dist * 1.1 + angle * 0.16 - u_time * 0.15,
+      vec3(0.45, 0.45, 0.52),
+      vec3(0.42, 0.40, 0.45),
+      vec3(1.0, 1.0, 1.0),
+      vec3(0.0, 0.33, 0.67)
+    );
+    haloColor = mix(haloColor, oilHalo, u_iridescence);
+
+    // Molten ember halo for thermal mode
+    vec3 thermalHalo = mix(vec3(1.0, 0.34, 0.04), vec3(1.0, 0.78, 0.25), clamp(1.0 - dist * 0.9 + bassEnergy * 0.3, 0.0, 1.0));
+    haloColor = mix(haloColor, thermalHalo, u_thermal);
+
+    // Vivid colored aura in Day mode; subtle ambient backing in Night mode
+    float dayStrength = 0.52 + energy * 0.28;
+    float nightStrength = 0.08 + energy * 0.08;
+    float alpha = falloff * mix(nightStrength, dayStrength, u_isDay);
+
+    gl_FragColor = vec4(haloColor, alpha);
   }
 `;
 
@@ -108,6 +260,8 @@ interface VisualizerProps {
   analyserRef: MutableRefObject<AnalyserNode | null>;
   isPlaying: boolean;
   color: string;
+  palette?: VisualizerPalette;
+  mode?: VisualizerMode;
   isDay?: boolean;
   yOffset?: number;
 }
@@ -116,11 +270,15 @@ export default function Visualizer({
   analyserRef,
   isPlaying,
   color,
+  palette = DEFAULT_PALETTE,
+  mode = "beat-neon",
   isDay = false,
   yOffset = 2.2,
 }: VisualizerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const colorRef = useRef(color);
+  const paletteRef = useRef(palette);
+  const modeRef = useRef(mode);
   const isDayRef = useRef(isDay);
   const yOffsetRef = useRef(yOffset);
   const isPlayingRef = useRef(isPlaying);
@@ -134,13 +292,21 @@ export default function Visualizer({
   }, [color]);
 
   useEffect(() => {
+    paletteRef.current = palette;
+  }, [palette]);
+
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
+
+  useEffect(() => {
     isDayRef.current = isDay;
     const refs = themeMaterialsRef.current;
     if (!refs) return;
     refs.fillMaterial.blending = isDay
       ? THREE.NormalBlending
       : THREE.AdditiveBlending;
-    refs.fillMaterial.uniforms.u_opacity.value = isDay ? 0.08 : 0.12;
+    refs.fillMaterial.uniforms.u_opacity.value = isDay ? 0.22 : 0.12;
     refs.bloomPass.strength = isDay ? 0.0 : 0.5;
   }, [isDay]);
 
@@ -190,22 +356,33 @@ export default function Visualizer({
     composer.addPass(bloomPass);
     composer.addPass(new OutputPass());
 
-    const initialRgb = hexToRgb(colorRef.current);
+    const initialPalette = paletteRef.current ?? {
+      primary: colorRef.current,
+      secondary: colorRef.current,
+      accent: colorRef.current,
+    };
+    const pRgb = hexToRgb(initialPalette.primary);
+    const sRgb = hexToRgb(initialPalette.secondary);
+    const aRgb = hexToRgb(initialPalette.accent);
 
     const uniforms = {
       u_time: { value: 0.0 },
       u_treble: { value: 0.0 },
       u_bass: { value: 0.0 },
-      u_red: { value: initialRgb.r },
-      u_green: { value: initialRgb.g },
-      u_blue: { value: initialRgb.b },
+      u_primary: { value: new THREE.Vector3(pRgb.r, pRgb.g, pRgb.b) },
+      u_secondary: { value: new THREE.Vector3(sRgb.r, sRgb.g, sRgb.b) },
+      u_accent: { value: new THREE.Vector3(aRgb.r, aRgb.g, aRgb.b) },
+      u_iridescence: { value: modeRef.current === "liquid-metal" ? 1.0 : 0.0 },
+      u_thermal: { value: modeRef.current === "thermal" ? 1.0 : 0.0 },
+      u_beatGlow: { value: modeRef.current === "beat-neon" ? 1.0 : 0.0 },
+      u_isDay: { value: isDayRef.current ? 1.0 : 0.0 },
       u_opacity: { value: 1.0 },
     };
 
     const geometry = new THREE.IcosahedronGeometry(2, 5);
 
     const fillUniforms = THREE.UniformsUtils.clone(uniforms);
-    fillUniforms.u_opacity.value = isDayRef.current ? 0.08 : 0.12;
+    fillUniforms.u_opacity.value = isDayRef.current ? 0.22 : 0.12;
 
     const fillMaterial = new THREE.ShaderMaterial({
       uniforms: fillUniforms,
@@ -232,6 +409,20 @@ export default function Visualizer({
     wireMesh.scale.setScalar(1.001);
 
     themeMaterialsRef.current = { fillMaterial, bloomPass };
+
+    const haloGeometry = new THREE.PlaneGeometry(11, 11);
+    const haloUniforms = THREE.UniformsUtils.clone(uniforms);
+    const haloMaterial = new THREE.ShaderMaterial({
+      uniforms: haloUniforms,
+      vertexShader: haloVertexShader,
+      fragmentShader: haloFragmentShader,
+      transparent: true,
+      blending: THREE.NormalBlending,
+      depthWrite: false,
+    });
+    const haloMesh = new THREE.Mesh(haloGeometry, haloMaterial);
+    haloMesh.position.set(0, yOffsetRef.current, -1.5);
+    scene.add(haloMesh);
 
     const group = new THREE.Group();
     group.add(fillMesh);
@@ -274,16 +465,54 @@ export default function Visualizer({
         avgTreble = trebleSum / 100;
       }
 
-      const targetRgb = hexToRgb(colorRef.current);
+      const activePalette = paletteRef.current ?? {
+        primary: colorRef.current,
+        secondary: colorRef.current,
+        accent: colorRef.current,
+      };
+      const primaryRgb = hexToRgb(activePalette.primary);
+      const secondaryRgb = hexToRgb(activePalette.secondary);
+      const accentRgb = hexToRgb(activePalette.accent);
+      const activeMode = modeRef.current;
+      const targetIridescence = activeMode === "liquid-metal" ? 1.0 : 0.0;
+      const targetThermal = activeMode === "thermal" ? 1.0 : 0.0;
+      const targetBeatGlow = activeMode === "beat-neon" ? 1.0 : 0.0;
+      const targetIsDay = isDayRef.current ? 1.0 : 0.0;
       const elapsed = clock.getElapsedTime();
 
-      [fillMaterial, wireMaterial].forEach((mat) => {
-        mat.uniforms.u_red.value +=
-          (targetRgb.r - mat.uniforms.u_red.value) * 0.05;
-        mat.uniforms.u_green.value +=
-          (targetRgb.g - mat.uniforms.u_green.value) * 0.05;
-        mat.uniforms.u_blue.value +=
-          (targetRgb.b - mat.uniforms.u_blue.value) * 0.05;
+      [fillMaterial, wireMaterial, haloMaterial].forEach((mat) => {
+        mat.uniforms.u_primary.value.lerp(
+          new THREE.Vector3(primaryRgb.r, primaryRgb.g, primaryRgb.b),
+          0.06
+        );
+        mat.uniforms.u_secondary.value.lerp(
+          new THREE.Vector3(secondaryRgb.r, secondaryRgb.g, secondaryRgb.b),
+          0.06
+        );
+        mat.uniforms.u_accent.value.lerp(
+          new THREE.Vector3(accentRgb.r, accentRgb.g, accentRgb.b),
+          0.06
+        );
+        mat.uniforms.u_iridescence.value = THREE.MathUtils.lerp(
+          mat.uniforms.u_iridescence.value,
+          targetIridescence,
+          0.06
+        );
+        mat.uniforms.u_thermal.value = THREE.MathUtils.lerp(
+          mat.uniforms.u_thermal.value,
+          targetThermal,
+          0.06
+        );
+        mat.uniforms.u_beatGlow.value = THREE.MathUtils.lerp(
+          mat.uniforms.u_beatGlow.value,
+          targetBeatGlow,
+          0.06
+        );
+        mat.uniforms.u_isDay.value = THREE.MathUtils.lerp(
+          mat.uniforms.u_isDay.value,
+          targetIsDay,
+          0.12
+        );
 
         mat.uniforms.u_time.value = elapsed;
         mat.uniforms.u_treble.value = THREE.MathUtils.lerp(
@@ -299,9 +528,11 @@ export default function Visualizer({
       });
 
       group.position.y += (yOffsetRef.current - group.position.y) * 0.1;
+      haloMesh.position.y = group.position.y;
 
       const scaleEffect = 0.8 + Math.pow(avgBass / 255, 2.5) * 0.9;
       group.scale.setScalar(scaleEffect);
+      haloMesh.scale.setScalar(0.95 + (scaleEffect - 0.8) * 0.65);
 
       const rotSpeed = 0.002 + (avgTreble / 255) * 0.05;
       group.rotation.y += rotSpeed;
@@ -340,6 +571,8 @@ export default function Visualizer({
       geometry.dispose();
       fillMaterial.dispose();
       wireMaterial.dispose();
+      haloGeometry.dispose();
+      haloMaterial.dispose();
     };
   }, [analyserRef]);
 

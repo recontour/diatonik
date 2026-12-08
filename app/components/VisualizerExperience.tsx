@@ -2,7 +2,10 @@
 
 import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
-import Visualizer from "./Visualizer";
+import Visualizer, {
+  type VisualizerMode,
+  type VisualizerPalette,
+} from "./Visualizer";
 import {
   SPOTIFY_ARTIST_URL,
   getSpotifyEmbedUrl,
@@ -34,6 +37,129 @@ interface VisualizerExperienceProps {
   tracks: TrackItem[];
 }
 
+const TRACK_MODES: VisualizerMode[] = [
+  "beat-neon",
+  "cover-art",
+  "liquid-metal",
+  "thermal",
+];
+
+const MODE_PALETTES: Record<VisualizerMode, VisualizerPalette> = {
+  "beat-neon": {
+    primary: "#1b0b3b",
+    secondary: "#00e5ff",
+    accent: "#ff1e7a",
+  },
+  "cover-art": {
+    primary: "#141824",
+    secondary: "#7c5cff",
+    accent: "#00e5ff",
+  },
+  "liquid-metal": {
+    primary: "#1a1d24",
+    secondary: "#8be9fd",
+    accent: "#ff79c6",
+  },
+  thermal: {
+    primary: "#24050a",
+    secondary: "#ff4d00",
+    accent: "#ffd166",
+  },
+};
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const toHex = (n: number) =>
+    Math.max(0, Math.min(255, Math.round(n)))
+      .toString(16)
+      .padStart(2, "0");
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+async function extractCoverPalette(
+  coverUrl: string
+): Promise<VisualizerPalette> {
+  return new Promise((resolve) => {
+    const img = new window.Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      try {
+        const size = 24;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(MODE_PALETTES["cover-art"]);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, size, size);
+        const { data } = ctx.getImageData(0, 0, size, size);
+
+        let rSum = 0;
+        let gSum = 0;
+        let bSum = 0;
+        let count = 0;
+        let bestSat = -1;
+        let vibrant = { r: 124, g: 92, b: 255 };
+        let secondSat = -1;
+        let secondary = { r: 0, g: 229, b: 255 };
+
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          const max = Math.max(r, g, b);
+          const min = Math.min(r, g, b);
+          const luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+          if (luma < 0.08 || luma > 0.94) continue;
+
+          rSum += r;
+          gSum += g;
+          bSum += b;
+          count++;
+
+          const sat = max === 0 ? 0 : (max - min) / max;
+          const score = sat * (0.4 + luma);
+          if (score > bestSat) {
+            secondSat = bestSat;
+            secondary = vibrant;
+            bestSat = score;
+            vibrant = { r, g, b };
+          } else if (
+            score > secondSat &&
+            Math.abs(r - vibrant.r) +
+              Math.abs(g - vibrant.g) +
+              Math.abs(b - vibrant.b) >
+              90
+          ) {
+            secondSat = score;
+            secondary = { r, g, b };
+          }
+        }
+
+        const primary =
+          count > 0
+            ? rgbToHex(
+                (rSum / count) * 0.45,
+                (gSum / count) * 0.45,
+                (bSum / count) * 0.45
+              )
+            : MODE_PALETTES["cover-art"].primary;
+
+        resolve({
+          primary,
+          secondary: rgbToHex(secondary.r, secondary.g, secondary.b),
+          accent: rgbToHex(vibrant.r, vibrant.g, vibrant.b),
+        });
+      } catch {
+        resolve(MODE_PALETTES["cover-art"]);
+      }
+    };
+    img.onerror = () => resolve(MODE_PALETTES["cover-art"]);
+    img.src = coverUrl;
+  });
+}
+
 function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
   const mins = Math.floor(seconds / 60);
@@ -57,6 +183,9 @@ export default function VisualizerExperience({
   const [showSpotifyEmbed, setShowSpotifyEmbed] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [coverPalettes, setCoverPalettes] = useState<
+    Record<string, VisualizerPalette>
+  >({});
 
   const currentTrack = tracks[trackIndex] ?? {
     title: "No Tracks Found",
@@ -167,10 +296,33 @@ export default function VisualizerExperience({
     setCurrentTime(value);
   };
 
+  const visualMode: VisualizerMode =
+    TRACK_MODES[trackIndex % TRACK_MODES.length] ?? "beat-neon";
+
+  useEffect(() => {
+    const coverUrl = currentTrack.coverUrl;
+    if (visualMode !== "cover-art" || !coverUrl || coverPalettes[coverUrl]) {
+      return;
+    }
+    let cancelled = false;
+    void extractCoverPalette(coverUrl).then((palette) => {
+      if (cancelled) return;
+      setCoverPalettes((prev) => ({ ...prev, [coverUrl]: palette }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [visualMode, currentTrack.coverUrl, coverPalettes]);
+
+  const activePalette =
+    visualMode === "cover-art" && currentTrack.coverUrl
+      ? coverPalettes[currentTrack.coverUrl] ?? MODE_PALETTES["cover-art"]
+      : MODE_PALETTES[visualMode];
+
   const progress =
     duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const hasMultipleTracks = tracks.length > 1;
-  const sphereColor = isDay ? "#111113" : currentTrack.color;
+  const sphereColor = isDay ? "#111113" : activePalette.secondary;
   const spotifyEmbedUrl = getSpotifyEmbedUrl(currentTrack.spotifyUrl, isDay);
 
   const toggleSpotifyEmbed = () => {
@@ -271,6 +423,8 @@ export default function VisualizerExperience({
         analyserRef={analyserRef}
         isPlaying={isPlaying}
         color={sphereColor}
+        palette={activePalette}
+        mode={visualMode}
         isDay={isDay}
         yOffset={2.2}
       />
